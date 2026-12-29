@@ -296,14 +296,47 @@ describe('openfox-headroom plugin', () => {
     expect(result.messages[0].content).toBe('compressed prompt')
     expect(result.metadata.tokensSaved).toBe(60)
 
-    expect(registry.context.publish).toHaveBeenCalledWith(
-      'headroom-stats-summary',
-      'sess-123:saved',
-      expect.stringContaining('60 tokens'),
-    )
-
     const stats = await calls.rpc_getSessionStats({}, { sessionId: 'sess-123' })
     expect(stats.tokensSaved).toBe(60)
     expect(stats.compressionsCount).toBe(1)
+  })
+
+  it('serves the stats summary card from the live session stats RPC', async () => {
+    register(registry)
+
+    vi.spyOn(client, 'compressMessagesWithHeadroom').mockResolvedValue({
+      messages: [{ role: 'user', content: 'compressed prompt' }],
+      tokensBefore: 100,
+      tokensAfter: 40,
+      tokensSaved: 60,
+      compressionRatio: 0.4,
+      transformsApplied: ['smart_crusher'],
+      compressed: true,
+    })
+    await calls.transform.transform([{ role: 'user' as const, content: 'original prompt' }], {
+      model: 'gpt-4o',
+      sessionId: 'sess-123',
+    })
+
+    // The card declares an RPC content source so the modal always resolves
+    // fresh numbers instead of relying on values published mid-compression.
+    expect(calls['component_headroom-stats-summary'].contentSource).toEqual({
+      kind: 'rpc',
+      method: 'headroom.getStatsSummary',
+      refreshMs: 5000,
+    })
+
+    const summary = await calls['rpc_headroom.getStatsSummary']({}, { sessionId: 'sess-123' })
+    const items = summary.content.children[0].items
+    expect(items[0].value).toBe('60')
+    expect(items[1].value).toBe('60.0%')
+    expect(items[2].value).toBe('1')
+
+    // A session that never compressed renders zeroes, not raw placeholders.
+    const empty = await calls['rpc_headroom.getStatsSummary']({}, { sessionId: 'other-session' })
+    const emptyItems = empty.content.children[0].items
+    expect(emptyItems[0].value).toBe('0')
+    expect(emptyItems[1].value).toBe('0%')
+    expect(emptyItems[2].value).toBe('0')
   })
 })

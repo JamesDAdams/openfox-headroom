@@ -47,6 +47,41 @@ const sessionStatsMap = new Map<string, SessionTokenStats>()
 let pollInterval: NodeJS.Timeout | null = null
 let activeRegistry: PluginRegistry | null = null
 
+/**
+ * Declarative summary card for a session's cumulative compression stats.
+ *
+ * The card is built on the server from the live per-session map instead of
+ * relying on published placeholders: those are only sent when a compression
+ * happens, so a session that compressed before the modal opened (or a reload)
+ * would render raw `{{saved}}` text.
+ */
+export function buildStatsSummaryCard(stats: SessionTokenStats | undefined) {
+  const saved = stats?.tokensSaved ?? 0
+  const count = stats?.compressionsCount ?? 0
+  const before = stats?.tokensBefore ?? 0
+  const after = stats?.tokensAfter ?? 0
+  const ratio = before > 0 ? `${(((before - after) / before) * 100).toFixed(1)}%` : '0%'
+
+  return {
+    type: 'card' as const,
+    title: { en: 'Headroom Token Optimization', fr: 'Optimisation des tokens Headroom' },
+    subtitle: {
+      en: 'Tokens saved through context compression in this conversation.',
+      fr: 'Tokens économisés grâce à la compression de contexte dans cette conversation.',
+    },
+    children: [
+      {
+        type: 'keyValue' as const,
+        items: [
+          { key: { en: 'Tokens Saved', fr: 'Tokens économisés' }, value: saved.toLocaleString() },
+          { key: { en: 'Compression Rate', fr: 'Taux de compression' }, value: ratio },
+          { key: { en: 'Optimized Turns', fr: 'Tours optimisés' }, value: String(count) },
+        ],
+      },
+    ],
+  }
+}
+
 function readShowHeaderButton(context: PluginContext): boolean {
   const settings = context.settings() ?? {}
   return settings['showHeaderButton'] !== false
@@ -272,18 +307,8 @@ export function register(registry: PluginRegistry): void {
           current.compressionsCount += 1
           sessionStatsMap.set(sessionId, current)
 
-          const totalSavedFormatted = `${current.tokensSaved.toLocaleString()}`
-          const ratioPercent =
-            current.tokensBefore > 0
-              ? `${(((current.tokensBefore - current.tokensAfter) / current.tokensBefore) * 100).toFixed(1)}%`
-              : '0%'
-
-          context.publish('headroom-stats-summary', `${sessionId}:saved`, `${totalSavedFormatted} tokens`)
-          context.publish('headroom-stats-summary', `${sessionId}:ratio`, ratioPercent)
-          context.publish('headroom-stats-summary', `${sessionId}:count`, `${current.compressionsCount}`)
-          context.publish('headroom-stats-summary', 'saved', `${totalSavedFormatted} tokens`)
-          context.publish('headroom-stats-summary', 'ratio', ratioPercent)
-          context.publish('headroom-stats-summary', 'count', `${current.compressionsCount}`)
+          // The summary card reads its numbers from the `headroom.getStatsSummary`
+          // contentSource RPC, so nothing needs to be published here.
         }
 
         context.logger.debug('Headroom compressed messages', {
@@ -338,24 +363,17 @@ export function register(registry: PluginRegistry): void {
   registry.registerUiComponent({
     id: 'headroom-stats-summary',
     zone: 'stats.modal.summary',
-    component: {
-      type: 'card',
-      title: { en: 'Headroom Token Optimization', fr: 'Optimisation des tokens Headroom' },
-      subtitle: {
-        en: 'Tokens saved through context compression in this conversation.',
-        fr: 'Tokens économisés grâce à la compression de contexte dans cette conversation.',
-      },
-      children: [
-        {
-          type: 'keyValue',
-          items: [
-            { key: { en: 'Tokens Saved', fr: 'Tokens économisés' }, value: '{{saved}}' },
-            { key: { en: 'Compression Rate', fr: 'Taux de compression' }, value: '{{ratio}}' },
-            { key: { en: 'Optimized Turns', fr: 'Tours optimisés' }, value: '{{count}}' },
-          ],
-        },
-      ],
+    component: buildStatsSummaryCard(undefined),
+    contentSource: {
+      kind: 'rpc',
+      method: 'headroom.getStatsSummary',
+      refreshMs: 5000,
     },
+  })
+
+  registry.registerRpc('headroom.getStatsSummary', async (_params: any, rpcCtx: any) => {
+    const sessionId = typeof rpcCtx?.sessionId === 'string' ? rpcCtx.sessionId : undefined
+    return { content: buildStatsSummaryCard(sessionId ? sessionStatsMap.get(sessionId) : undefined) }
   })
 
   // 6. Process Management & Health RPCs
